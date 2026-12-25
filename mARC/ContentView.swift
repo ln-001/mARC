@@ -13,10 +13,8 @@ struct ContentView: View {
     
     @AppStorage("host") private var host = ""
     @AppStorage("port")  private var port = ""
-    @AppStorage("useSSL")  private var useSSL = false
+    @AppStorage("useSSL")  private var useSSL = true
     @AppStorage("nickname")  private var nickname = ""
-    @AppStorage("saslUsername") private var saslUsername = ""
-    @State private var saslPassword = ""
   
     
     @State private var inputText = ""
@@ -44,8 +42,6 @@ struct ContentView: View {
                     port: $port,
                     useSSL: $useSSL,
                     nickname: $nickname,
-                    saslUsername: $saslUsername,
-                    saslPassword: $saslPassword,
                     onConnect: connect
                 )
                 
@@ -89,11 +85,10 @@ struct ContentView: View {
     func connect() {
         guard let portNum = UInt16(port) else { return }
         
-        self.nickname = nickname.trimmingCharacters(in: .whitespaces)
-        self.saslPassword = saslPassword
-            self.saslUsername = saslUsername.trimmingCharacters(in: .whitespaces)
+        nickname = nickname.trimmingCharacters(in: .whitespaces)
+        irc.saslUsername = irc.saslUsername.trimmingCharacters(in: .whitespaces)
         
-        irc.connect(host: host, port: portNum, useSSL: useSSL, nickname: nickname, saslUsername: saslUsername, saslPassword: saslPassword)
+        irc.connect(host: host, port: portNum, useSSL: useSSL, nickname: nickname, saslUsername: irc.saslUsername, saslPassword: irc.saslPassword)
     }
     func sendInput() {
         guard !inputText.isEmpty else { return }
@@ -101,14 +96,15 @@ struct ContentView: View {
         if inputText.hasPrefix("/") {
             handleCommand(inputText)
         } else if let channel = irc.activeChannel {
-            irc.sendRaw("PRIVMSG \(channel.name) :\(inputText)")
-            let msg = IRCMessage(
-                raw: "",
-                prefix: irc.nickname,
-                command: "PRIVMSG",
-                params: [channel.name, inputText]
-            )
-            channel.messages.append(msg)
+            if irc.sendRaw("PRIVMSG \(channel.name) :\(inputText)") {
+                let msg = IRCMessage(
+                    raw: "",
+                    prefix: irc.nickname,
+                    command: "PRIVMSG",
+                    params: [channel.name, inputText]
+                )
+                channel.appendMessage(msg)
+            }
         }
         
         inputText = ""
@@ -152,14 +148,15 @@ struct ContentView: View {
             
         case "ME":
             if let channel = irc.activeChannel {
-                irc.sendRaw("PRIVMSG \(channel.name) :\u{01}ACTION \(args)\u{01}")
-                let msg = IRCMessage(
-                    raw: "",
-                    prefix: irc.nickname,
-                    command: "ACTION",
-                    params: [channel.name, args]
-                )
-                channel.messages.append(msg)
+                if irc.sendRaw("PRIVMSG \(channel.name) :\u{01}ACTION \(args)\u{01}") {
+                    let msg = IRCMessage(
+                        raw: "",
+                        prefix: irc.nickname,
+                        command: "ACTION",
+                        params: [channel.name, args]
+                    )
+                    channel.appendMessage(msg)
+                }
             }
             
         case "MODE":

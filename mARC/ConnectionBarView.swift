@@ -13,8 +13,6 @@ struct ConnectionBar: View {
     @Binding var port: String
     @Binding var useSSL: Bool
     @Binding var nickname: String
-    @Binding var saslUsername: String
-    @Binding var saslPassword: String
     var onConnect: () -> Void
     
     var body: some View {
@@ -37,11 +35,11 @@ struct ConnectionBar: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 100)
             
-            TextField("SASL User", text: $saslUsername)
+            TextField("SASL User", text: $irc.saslUsername)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 80)
             
-            SecureField("Password", text: $saslPassword)
+            SecureField("Password", text: $irc.saslPassword)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 80)
             
