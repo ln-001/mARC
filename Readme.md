@@ -9,7 +9,8 @@ A native macOS IRC client built with Swift and SwiftUI, inspired by the classic 
 ## Features
 
 - **Native macOS app** - Built with SwiftUI for a modern, native experience
-- **SSL/TLS support** - Secure connections on port 6697
+- **TLS support** - Secure connections on port 6697
+- **SASL authentication** - PLAIN authentication over TLS, with credentials cleared on disconnect
 - **Multiple channels** - Join and manage multiple channels simultaneously
 - **Private messaging** - Double-click a user to open a DM
 - **User list** - See who's in each channel with op (@) and voice (+) status
@@ -47,10 +48,11 @@ A native macOS IRC client built with Swift and SwiftUI, inspired by the classic 
 ### Connecting
 
 1. Enter the server hostname (e.g., `irc.libera.chat`)
-2. Enter the port (`6667` for plain, `6697` for SSL)
-3. Toggle SSL if using a secure connection
+2. Confirm the port (defaults to `6697`; `6667` is commonly used for plaintext)
+3. Leave **Use TLS** enabled (the default) for a secure connection; SASL requires TLS
 4. Enter your desired nickname
-5. Click **Connect**
+5. Optionally enter both a SASL username and password; authentication failure disconnects the client
+6. Click **Connect**
 
 ### Commands
 
@@ -112,7 +114,7 @@ By default, IRC servers expose your IP address or hostname to other users. To pr
 
 1. **Use a VPN** - Easiest solution
 2. **Register your nick** - Some networks (like Libera.Chat) provide hostname cloaking for registered users
-3. **Use SASL** - Authenticate before joining channels (coming soon)
+3. **Use SASL** - Authenticate before joining channels over TLS; credentials are not persisted and are cleared on disconnect
 
 ## Contributing
 

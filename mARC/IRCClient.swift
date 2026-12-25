@@ -11,6 +11,8 @@ import Combine
 
 @MainActor
 class IRCClient: ObservableObject {
+    private static let maximumBufferedLineLength = 65_536
+    private static let maximumStoredMessages = 1_000
     
     @Published var isConnected = false
     @Published var isConnecting = false
@@ -27,20 +29,32 @@ class IRCClient: ObservableObject {
     private var connection: NWConnection?
     private var buffer = Data()
     
-    func connect(host: String, port: UInt16, useSSL: Bool = false, nickname: String, saslUsername: String, saslPassword: String) {
+    func connect(host: String, port: UInt16, useSSL: Bool = true, nickname: String, saslUsername: String, saslPassword: String) {
         guard !isConnecting && !isConnected else { return }
         
+        let hasSASLUsername = !saslUsername.isEmpty
+        let hasSASLPassword = !saslPassword.isEmpty
+        guard hasSASLUsername == hasSASLPassword else {
+            addSystemMessage("Both SASL username and password are required.")
+            return
+        }
+        guard !hasSASLUsername || useSSL else {
+            addSystemMessage("SASL requires TLS. Turn on Use TLS before connecting.")
+            return
+        }
+        guard port > 0, let portEndpoint = NWEndpoint.Port(rawValue: port) else {
+            addSystemMessage("Invalid port.")
+            return
+        }
+
         self.nickname = nickname
         self.saslPassword = saslPassword
         self.saslUsername = saslUsername
-        
+        buffer.removeAll()
         isConnecting = true
-        let msg = parseIRCMessage("Connecting to \(host):\(port)...")
-        messages.append(msg)
+        appendMessage(parseIRCMessage("Connecting to \(host):\(port)..."))
         
         let hostEndpoint = NWEndpoint.Host(host)
-        let portEndpoint = NWEndpoint.Port(rawValue: port)!
-        
         let parameters: NWParameters
         if useSSL {
             parameters = NWParameters(tls: .init())
@@ -64,26 +78,26 @@ class IRCClient: ObservableObject {
         case .ready:
             isConnecting = false
             isConnected = true
-            let msg = parseIRCMessage("Connected! Registering as \(nickname)...")
-            messages.append(msg)
+            appendMessage(parseIRCMessage("Connected! Registering as \(nickname)..."))
             startReceiving()
             register()
             
         case .waiting(let error):
-            let msg = parseIRCMessage("Waiting: \(error.localizedDescription)")
-            messages.append(msg)
+            appendMessage(parseIRCMessage("Waiting: \(error.localizedDescription)"))
             
         case .failed(let error):
             isConnecting = false
             isConnected = false
-            let msg = parseIRCMessage("Connection Failed: \(error.localizedDescription)")
-            messages.append(msg)
+            buffer.removeAll()
+            clearSASLCredentials()
+            appendMessage(parseIRCMessage("Connection Failed: \(error.localizedDescription)"))
             
         case .cancelled:
             isConnected = false
             isConnecting = false
-            let msg = parseIRCMessage("Disconnected")
-            messages.append(msg)
+            buffer.removeAll()
+            clearSASLCredentials()
+            appendMessage(parseIRCMessage("Disconnected"))
             
         default:
             break
@@ -91,7 +105,7 @@ class IRCClient: ObservableObject {
     }
     
     private func startReceiving() {
-        connection?.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] content, _, isComplete, error in
+        connection?.receive(minimumIncompleteLength: 1, maximumLength: Self.maximumBufferedLineLength) { [weak self] content, _, isComplete, error in
             if let data = content {
                 Task { @MainActor in
                     self?.handleReceivedData(data)
@@ -108,6 +122,12 @@ class IRCClient: ObservableObject {
         buffer.append(data)
         
         while let lineEnd = buffer.firstIndex(of: 0x0A) {
+            let lineLength = buffer.distance(from: buffer.startIndex, to: lineEnd)
+            guard lineLength <= Self.maximumBufferedLineLength else {
+                disconnectWithError("Disconnected: IRC line exceeded \(Self.maximumBufferedLineLength) bytes.")
+                return
+            }
+
             var lineData = buffer[..<lineEnd]
             buffer = Data(buffer[buffer.index(after: lineEnd)...])
             
@@ -119,19 +139,30 @@ class IRCClient: ObservableObject {
                 handleLine(line)
             }
         }
+
+        guard buffer.count <= Self.maximumBufferedLineLength else {
+            disconnectWithError("Disconnected: IRC line exceeded \(Self.maximumBufferedLineLength) bytes.")
+            return
+        }
     }
     
-    func sendRaw(_ message: String) {
-        guard isConnected else { return }
+    @discardableResult
+    func sendRaw(_ message: String) -> Bool {
+        guard isConnected else { return false }
+        guard !message.contains("\r"), !message.contains("\n") else {
+            addSystemMessage("Message not sent: newline characters are not allowed.")
+            return false
+        }
         
-        print(">>> \(message)")
         let data = (message + "\r\n").data(using: .utf8)!
         
-        connection?.send(content: data, completion: .contentProcessed { error in
-            if let error = error {
-                print("Send error: \(error)")
+        connection?.send(content: data, completion: .contentProcessed { [weak self] error in
+            guard let error = error else { return }
+            Task { @MainActor in
+                self?.addSystemMessage("Send error: \(error.localizedDescription)")
             }
         })
+        return true
     }
     
     func disconnect() {
@@ -139,11 +170,23 @@ class IRCClient: ObservableObject {
         connection = nil
         isConnecting = false
         isConnected = false
+        buffer.removeAll()
+        clearSASLCredentials()
         messages.removeAll()
         channels.removeAll()
         selectChannel(nil)
     }
     
+    private func disconnectWithError(_ message: String) {
+        disconnect()
+        addSystemMessage(message)
+    }
+
+    private func clearSASLCredentials() {
+        saslUsername = ""
+        saslPassword = ""
+    }
+
     func register() {
             if useSASL {
                 sendRaw("CAP REQ :sasl")
@@ -154,8 +197,6 @@ class IRCClient: ObservableObject {
     }
     
     private func handleLine(_ line: String){
-        print("<<< \(line)")
-        
         let msg = parseIRCMessage(line)
         
         if line.hasPrefix("PING") {
@@ -166,9 +207,16 @@ class IRCClient: ObservableObject {
         routeMessage(msg)
     }
 
+    private func appendMessage(_ message: IRCMessage) {
+        messages.append(message)
+        if messages.count > Self.maximumStoredMessages {
+            messages.removeFirst(messages.count - Self.maximumStoredMessages)
+        }
+    }
+
     private func addSystemMessage(_ text: String) {
         let msg = IRCMessage(raw: text, prefix: nil, command: "SYSTEM", params: [text])
-        messages.append(msg)
+        appendMessage(msg)
     }
     
     
@@ -179,11 +227,11 @@ class IRCClient: ObservableObject {
                     let channelName = msg.params.first ?? ""
                     if msg.nick == nickname {
                         let channel = Channel(name: channelName)
-                        channel.messages.append(msg)
+                        channel.appendMessage(msg)
                         channels.append(channel)
                         activeChannel = channel
                     }else if let channel = findChannel(channelName){
-                        channel.messages.append(msg)
+                        channel.appendMessage(msg)
                         if let nick = msg.nick, !channel.users.contains(ChannelUser(nick: nick)){
                             channel.users.append(ChannelUser(nick: nick))
                         }
@@ -196,7 +244,7 @@ class IRCClient: ObservableObject {
                     activeChannel = channels.first
                 }
             } else if let channel = findChannel(channelName) {
-                channel.messages.append(msg)
+                channel.appendMessage(msg)
                 if let nick = msg.nick {
                     channel.users.removeAll { $0.nick == nick }
                 }
@@ -205,7 +253,7 @@ class IRCClient: ObservableObject {
             let target = msg.params.first ?? ""
                 if target.hasPrefix("#") || target.hasPrefix("&") {
                     if let channel = findChannel(target) {
-                        channel.messages.append(msg)
+                        channel.appendMessage(msg)
                         if activeChannel != channel {
                             channel.unreadCount += 1
                         }
@@ -213,13 +261,13 @@ class IRCClient: ObservableObject {
                 } else {
                     let nick = msg.nick ?? "unknown"
                     if let pm = findChannel(nick) {
-                        pm.messages.append(msg)
+                        pm.appendMessage(msg)
                         if activeChannel != pm {
                             pm.unreadCount += 1
                         }
                     } else {
                         let pm = Channel(name: nick)
-                        pm.messages.append(msg)
+                        pm.appendMessage(msg)
                         pm.unreadCount = 1
                         channels.append(pm)
                     }
@@ -228,7 +276,7 @@ class IRCClient: ObservableObject {
             if let nick = msg.nick {
                    for channel in channels {
                        if channel.users.contains(where: { $0.nick == nick }) {
-                           channel.messages.append(msg)
+                           channel.appendMessage(msg)
                            channel.users.removeAll { $0.nick == nick }
                        }
                    }
@@ -259,7 +307,7 @@ class IRCClient: ObservableObject {
                     }
                 }
         case "366":
-            messages.append(msg)
+            appendMessage(msg)
         case "332":
             if msg.params.count >= 2 {
                 let channelName = msg.params[1]
@@ -274,7 +322,7 @@ class IRCClient: ObservableObject {
             let topic = msg.params.count > 1 ? msg.params[1] : ""
             if let channel = findChannel(channelName) {
                 channel.topic = topic
-                channel.messages.append(msg)
+                channel.appendMessage(msg)
             }
         case "NICK":
             let oldNick = msg.nick ?? ""
@@ -287,20 +335,20 @@ class IRCClient: ObservableObject {
             for channel in channels {
                 if let index = channel.users.firstIndex(where: { $0.nick == oldNick }) {
                     channel.users[index].nick = newNick
-                    channel.messages.append(msg)
+                    channel.appendMessage(msg)
                     channel.sortUsers()
                 }
             }
         case "MODE":
             guard msg.params.count >= 2 else {
-                messages.append(msg)
+                appendMessage(msg)
                 return
             }
             
             let target = msg.params[0]
                         if target.hasPrefix("#") || target.hasPrefix("&") {
                 if let channel = findChannel(target) {
-                    channel.messages.append(msg)
+                    channel.appendMessage(msg)
                     
                     let modes = msg.params[1]
                     var modeTargets = Array(msg.params.dropFirst(2))
@@ -334,7 +382,7 @@ class IRCClient: ObservableObject {
                     }
                 }
             } else {
-                messages.append(msg)
+                appendMessage(msg)
             }
         case "KICK":
             guard msg.params.count >= 2 else { return }
@@ -344,7 +392,7 @@ class IRCClient: ObservableObject {
             
             if kickedNick == nickname {
                 if let channel = findChannel(channelName) {
-                    channel.messages.append(msg)
+                    channel.appendMessage(msg)
                 }
                 channels.removeAll { $0.name == channelName }
                 if activeChannel?.name == channelName {
@@ -352,7 +400,7 @@ class IRCClient: ObservableObject {
                 }
                 addSystemMessage("You were kicked from \(channelName) by \(msg.nick ?? "someone"): \(reason)")
             } else if let channel = findChannel(channelName) {
-                channel.messages.append(msg)
+                channel.appendMessage(msg)
                 channel.users.removeAll { $0.nick == kickedNick }
             }
         case "CAP":
@@ -360,10 +408,7 @@ class IRCClient: ObservableObject {
                 addSystemMessage("SASL supported, authenticating...")
                 sendRaw("AUTHENTICATE PLAIN")
             } else if msg.raw.lowercased().contains("nak") {
-                addSystemMessage("SASL not supported by server")
-                sendRaw("CAP END")
-                sendRaw("NICK \(nickname)")
-                sendRaw("USER \(nickname) 0 * :mARC User")
+                disconnectWithError("SASL is not supported by the server. Disconnected.")
             }
 
         case "AUTHENTICATE":
@@ -380,16 +425,11 @@ class IRCClient: ObservableObject {
             sendRaw("USER \(nickname) 0 * :mARC User")
 
         case "904", "905":
-            addSystemMessage("SASL authentication failed - continuing without authentication")
-            sendRaw("CAP END")
-            sendRaw("NICK \(nickname)")
-            sendRaw("USER \(nickname) 0 * :mARC User")
+            disconnectWithError("SASL authentication failed. Disconnected.")
         case "451":
-            addSystemMessage("Server doesn't support SASL, continuing normally")
-            sendRaw("NICK \(nickname)")
-            sendRaw("USER \(nickname) 0 * :mARC User")
+            disconnectWithError("SASL is not supported by the server. Disconnected.")
         default:
-            messages.append(msg)
+            appendMessage(msg)
             
         }
     }

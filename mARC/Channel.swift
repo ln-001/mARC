@@ -9,6 +9,8 @@ import Foundation
 import Combine
 
 class Channel: Identifiable, ObservableObject, Hashable {
+    private static let maximumStoredMessages = 1_000
+
     let id = UUID()
     let name: String
     @Published var messages: [IRCMessage] = []
@@ -29,6 +31,13 @@ class Channel: Identifiable, ObservableObject, Hashable {
         hasher.combine(id)
     }
     
+    func appendMessage(_ message: IRCMessage) {
+        messages.append(message)
+        if messages.count > Self.maximumStoredMessages {
+            messages.removeFirst(messages.count - Self.maximumStoredMessages)
+        }
+    }
+
     func sortUsers() {
         users.sort { ($0.sortRank, $0.nick.lowercased()) < ($1.sortRank, $1.nick.lowercased()) }
     }
