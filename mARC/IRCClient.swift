@@ -29,7 +29,7 @@ class IRCClient: ObservableObject {
     private var connection: NWConnection?
     private var buffer = Data()
     
-    func connect(host: String, port: UInt16, useSSL: Bool = false, nickname: String, saslUsername: String, saslPassword: String) {
+    func connect(host: String, port: UInt16, useSSL: Bool = true, nickname: String, saslUsername: String, saslPassword: String) {
         guard !isConnecting && !isConnected else { return }
         
         let hasSASLUsername = !saslUsername.isEmpty
@@ -39,7 +39,7 @@ class IRCClient: ObservableObject {
             return
         }
         guard !hasSASLUsername || useSSL else {
-            addSystemMessage("SASL requires SSL/TLS. Enable SSL before connecting.")
+            addSystemMessage("SASL requires TLS. Turn on Use TLS before connecting.")
             return
         }
         guard port > 0, let portEndpoint = NWEndpoint.Port(rawValue: port) else {

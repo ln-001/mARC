@@ -29,7 +29,7 @@ struct ConnectionBar: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 60)
             
-            Toggle("SSL", isOn: $useSSL)
+            Toggle("Use TLS", isOn: $useSSL)
             
             TextField("Nickname", text: $nickname)
                 .textFieldStyle(.roundedBorder)

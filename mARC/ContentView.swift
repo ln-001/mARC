@@ -12,7 +12,7 @@ struct ContentView: View {
     @StateObject private var irc = IRCClient()
     
     @AppStorage("host") private var host = ""
-    @AppStorage("port")  private var port = ""
+    @AppStorage("port")  private var port = "6697"
     @AppStorage("useSSL")  private var useSSL = true
     @AppStorage("nickname")  private var nickname = ""
   
